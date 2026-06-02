@@ -7,6 +7,8 @@ Tier 1 (public API — available via ``from bnbagent import ...``):
     WalletProvider, EVMWalletProvider
     APEXClient, APEXStatus
     StorageConfig
+    AgentArtefact, AgentInfraRequirements, AgentInfraPlan,
+    ServiceKind, DeclarationPatch, FixLoopMode
 
 Tier 2 (import from subpackage):
     from bnbagent.apex import NegotiationHandler, APEXEvaluatorClient, ...
@@ -14,6 +16,10 @@ Tier 2 (import from subpackage):
     from bnbagent.apex.config import APEXConfig
     from bnbagent.core import create_web3, load_erc20_abi
     from bnbagent.storage import LocalStorageProvider, IPFSStorageProvider
+    from bnbagent.deploy import (
+        AgentCoreRuntimeSpec, BedrockSpec, LambdaSpec, ...,
+        apply_narrowing_patch, NarrowingViolationError,
+    )
 """
 
 from __future__ import annotations
@@ -23,6 +29,16 @@ from .apex import APEXClient, APEXStatus
 
 # Configuration
 from .config import BNBAgentConfig, NetworkConfig
+
+# Deploy — LLM-assisted deployment generator (public API surface only)
+from .deploy import (
+    AgentArtefact,
+    AgentInfraPlan,
+    AgentInfraRequirements,
+    DeclarationPatch,
+    FixLoopMode,
+    ServiceKind,
+)
 
 # ERC-8004 Identity Registry
 from .erc8004 import AgentEndpoint, ERC8004Agent
@@ -39,7 +55,7 @@ from .storage import StorageConfig
 # Wallets
 from .wallets import EVMWalletProvider, WalletProvider
 
-__version__ = "0.2.0"
+__version__ = "0.2.3"
 __all__ = [
     # Core
     "BNBAgent",
@@ -57,4 +73,11 @@ __all__ = [
     "APEXStatus",
     # Storage
     "StorageConfig",
+    # Deploy — see bnbagent.deploy for the full surface
+    "AgentArtefact",
+    "AgentInfraRequirements",
+    "AgentInfraPlan",
+    "ServiceKind",
+    "DeclarationPatch",
+    "FixLoopMode",
 ]
