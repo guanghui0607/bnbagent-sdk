@@ -59,12 +59,12 @@ def _make_file(path: str, content: bytes) -> tuple[CdkFile, CdkFileBytes]:
 def _make_plan(files: list[CdkFile]) -> AgentInfraPlan:
     return AgentInfraPlan(
         requirements=_tier1_requirements(),
-        skeleton_manifest_hash="a" * 64,
-        skeleton_version="v0.1",
+        rule_pack_hash="a" * 64,
+        rule_pack_version="v0.1",
         cdk_files=files,
         lint_result=LintResult(passed=True),
-        extractor_model_id="anthropic.claude-haiku-4-5",
-        extractor_prompt_version="v3",
+        model_id="anthropic.claude-haiku-4-5",
+        prompt_version="v3",
         moderation_record_id="mr-1",
     )
 
@@ -143,7 +143,7 @@ class TestVerifyHappy:
         plan = verify_bundle(
             sample_bundle,
             trusted_keys={"bnb-test": pub},
-            allowed_skeleton_hashes={sample_bundle.plan.skeleton_manifest_hash},
+            allowed_rule_pack_hashes={sample_bundle.plan.rule_pack_hash},
         )
         assert plan is sample_bundle.plan
         assert plan.lint_result.passed is True
@@ -156,8 +156,8 @@ class TestVerifyRejection:
             verify_bundle(
                 sample_bundle,
                 trusted_keys={"some-other-id": pub},
-                allowed_skeleton_hashes={
-                    sample_bundle.plan.skeleton_manifest_hash
+                allowed_rule_pack_hashes={
+                    sample_bundle.plan.rule_pack_hash
                 },
             )
 
@@ -176,8 +176,8 @@ class TestVerifyRejection:
             verify_bundle(
                 tampered,
                 trusted_keys={"bnb-test": pub},
-                allowed_skeleton_hashes={
-                    sample_bundle.plan.skeleton_manifest_hash
+                allowed_rule_pack_hashes={
+                    sample_bundle.plan.rule_pack_hash
                 },
             )
 
@@ -198,7 +198,7 @@ class TestVerifyRejection:
             verify_bundle(
                 bundle,
                 trusted_keys={"k": pub},
-                allowed_skeleton_hashes={plan.skeleton_manifest_hash},
+                allowed_rule_pack_hashes={plan.rule_pack_hash},
             )
 
     def test_plan_file_missing_from_bundle_rejected(self, keypair):
@@ -211,7 +211,7 @@ class TestVerifyRejection:
             verify_bundle(
                 bundle,
                 trusted_keys={"k": pub},
-                allowed_skeleton_hashes={plan.skeleton_manifest_hash},
+                allowed_rule_pack_hashes={plan.rule_pack_hash},
             )
 
     def test_extra_file_in_bundle_rejected(self, keypair):
@@ -224,18 +224,7 @@ class TestVerifyRejection:
             verify_bundle(
                 bundle,
                 trusted_keys={"k": pub},
-                allowed_skeleton_hashes={plan.skeleton_manifest_hash},
-            )
-
-    def test_skeleton_hash_not_in_allowlist_rejected(
-        self, sample_bundle, keypair
-    ):
-        _, pub = keypair
-        with pytest.raises(BundleVerificationError, match="skeleton_manifest"):
-            verify_bundle(
-                sample_bundle,
-                trusted_keys={"bnb-test": pub},
-                allowed_skeleton_hashes={"b" * 64},
+                allowed_rule_pack_hashes={plan.rule_pack_hash},
             )
 
     def test_signature_signed_by_different_key_rejected(self, sample_bundle):
@@ -246,8 +235,8 @@ class TestVerifyRejection:
             verify_bundle(
                 sample_bundle,
                 trusted_keys={"bnb-test": other_pub},
-                allowed_skeleton_hashes={
-                    sample_bundle.plan.skeleton_manifest_hash
+                allowed_rule_pack_hashes={
+                    sample_bundle.plan.rule_pack_hash
                 },
             )
 

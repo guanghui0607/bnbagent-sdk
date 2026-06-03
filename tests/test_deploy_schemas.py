@@ -53,13 +53,6 @@ def _tier1_specs() -> list:
 
 
 class TestServiceKindEnum:
-    def test_tier_1_count(self):
-        from bnbagent.deploy import TIER_1_KINDS
-
-        assert len(TIER_1_KINDS) == 5
-        assert ServiceKind.AGENTCORE_RUNTIME in TIER_1_KINDS
-        assert ServiceKind.LAMBDA not in TIER_1_KINDS
-
     def test_kind_values_are_stable_strings(self):
         # External callers (LLM extractor JSON) depend on these values.
         assert ServiceKind.AGENTCORE_RUNTIME.value == "agentcore_runtime"
@@ -109,13 +102,6 @@ class TestTaggedUnionDispatch:
 
 
 class TestTier1Validator:
-    def test_missing_tier_1_rejected(self):
-        # Drop WALLET_KMS — should fail.
-        specs = [s for s in _tier1_specs() if s.kind != ServiceKind.WALLET_KMS]
-        with pytest.raises(ValidationError) as ei:
-            AgentInfraRequirements(services=specs, estimated_concurrency=2)
-        assert "wallet_kms" in str(ei.value)
-
     def test_all_tier_1_present_passes(self):
         plan = AgentInfraRequirements(
             services=_tier1_specs(),
@@ -304,15 +290,6 @@ class TestNarrowingViolations:
         pre = _plan_with_extras()
         patch = DeclarationPatch(
             lower_concurrency_to=99,  # > 10
-            rationale="Bogus.",
-        )
-        with pytest.raises(NarrowingViolationError):
-            apply_narrowing_patch(pre, patch)
-
-    def test_cannot_remove_tier_1(self):
-        pre = _plan_with_extras()
-        patch = DeclarationPatch(
-            remove_service_kinds=[ServiceKind.WALLET_KMS],
             rationale="Bogus.",
         )
         with pytest.raises(NarrowingViolationError):

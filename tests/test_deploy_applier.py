@@ -95,8 +95,8 @@ def _author_cdk_app(tmp_path: Path) -> PlanResult:
             ],
             estimated_concurrency=2,
         ),
-        skeleton_manifest_hash="a" * 64,
-        skeleton_version="v0.1",
+        rule_pack_hash="a" * 64,
+        rule_pack_version="v0.1",
         cdk_files=[
             CdkFile(
                 path="app.py",
@@ -110,8 +110,8 @@ def _author_cdk_app(tmp_path: Path) -> PlanResult:
             ),
         ],
         lint_result=LintResult(passed=True),
-        extractor_model_id="anthropic.claude-haiku-4-5",
-        extractor_prompt_version="v3",
+        model_id="anthropic.claude-haiku-4-5",
+        prompt_version="v3",
         moderation_record_id="mr-1",
     )
     return PlanResult(plan=plan, build_dir=tmp_path)
@@ -159,14 +159,14 @@ class TestBuildDirValidation:
                 ],
                 estimated_concurrency=1,
             ),
-            skeleton_manifest_hash="a" * 64,
-            skeleton_version="v0.1",
+            rule_pack_hash="a" * 64,
+            rule_pack_version="v0.1",
             cdk_files=[
                 CdkFile(path="x", content_sha256="0" * 64, size_bytes=0),
             ],
             lint_result=LintResult(passed=True),
-            extractor_model_id="m",
-            extractor_prompt_version="v",
+            model_id="m",
+            prompt_version="v",
             moderation_record_id="m",
         )
         result = PlanResult(
@@ -203,14 +203,14 @@ class TestBuildDirValidation:
                 ],
                 estimated_concurrency=1,
             ),
-            skeleton_manifest_hash="a" * 64,
-            skeleton_version="v0.1",
+            rule_pack_hash="a" * 64,
+            rule_pack_version="v0.1",
             cdk_files=[
                 CdkFile(path="x", content_sha256="0" * 64, size_bytes=0),
             ],
             lint_result=LintResult(passed=True),
-            extractor_model_id="m",
-            extractor_prompt_version="v",
+            model_id="m",
+            prompt_version="v",
             moderation_record_id="m",
         )
         result = PlanResult(plan=plan, build_dir=tmp_path)
@@ -278,15 +278,15 @@ class TestRealSynth:
                 ],
                 estimated_concurrency=1,
             ),
-            skeleton_manifest_hash="a" * 64,
-            skeleton_version="v0.1",
+            rule_pack_hash="a" * 64,
+            rule_pack_version="v0.1",
             cdk_files=[
                 CdkFile(path="app.py", content_sha256="0" * 64, size_bytes=0),
                 CdkFile(path="cdk.json", content_sha256="0" * 64, size_bytes=0),
             ],
             lint_result=LintResult(passed=True),
-            extractor_model_id="m",
-            extractor_prompt_version="v",
+            model_id="m",
+            prompt_version="v",
             moderation_record_id="m",
         )
         applier = CdkApplier()

@@ -865,6 +865,34 @@ def main() -> int:
         f"{args.seeds * len(fixtures)} jobs, workers={args.workers}, mode={args.mode}"
     )
 
+    # Scanner availability pre-flight. The linter SILENTLY skips an
+    # off-the-shelf scanner whose binary/Docker image isn't reachable
+    # (returns []), so a run can quietly degrade from the documented
+    # 4-scanner gate to fewer — and the numbers still look fine. Surface
+    # exactly which scanners will participate so the result is honest.
+    import shutil as _shutil
+    from bnbagent.deploy.linter import _cfn_nag_command  # type: ignore
+
+    checkov_ok = _shutil.which("checkov") is not None
+    cfn_nag_ok = _cfn_nag_command(Path("/tmp/_probe.json")) is not None
+    scanners = ["cdk-nag (synth Aspect)", "agent-invariants"]
+    if checkov_ok:
+        scanners.append("checkov")
+    if cfn_nag_ok:
+        scanners.append("cfn-nag")
+    print(f"  scanners active: {', '.join(scanners)}")
+    missing = [
+        n for n, ok in (("checkov", checkov_ok), ("cfn-nag", cfn_nag_ok)) if not ok
+    ]
+    if missing:
+        print(
+            f"  ⚠️  WARNING: {', '.join(missing)} NOT available — this run is a "
+            f"DEGRADED gate, not the full 4-scanner gate. "
+            f"(cfn-nag needs cfn_nag_scan on PATH or Docker running.) "
+            f"Findings/pass-rate will be optimistic; fix before publishing evidence.",
+            file=sys.stderr,
+        )
+
     workdir_root = out_root / "_workdirs"
     workdir_root.mkdir(parents=True, exist_ok=True)
 

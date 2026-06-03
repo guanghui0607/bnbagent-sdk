@@ -43,7 +43,7 @@ from .schemas import (
 
 # Rule-pack version is bumped when any rule body changes. Embedded in
 # AgentInfraPlan.rule_pack_version so verifier can pin a minimum.
-RULE_PACK_VERSION = "v4"
+RULE_PACK_VERSION = "v6"
 
 
 # Off-the-shelf scanner checks that are advisory for a BNB AgentCore runtime,
@@ -62,10 +62,22 @@ RULE_PACK_VERSION = "v4"
 #                                            invariant; the runtime caps it.
 #   cdk-nag AwsSolutions-L1 is NOT here — running an EOL Lambda runtime is a
 #   real, cheap-to-fix issue and stays blocking.
+#   cfn-nag W76 "SPCM (IAM policy complexity) > 25" — the AgentCore execution
+#                                            role legitimately carries ~11
+#                                            statements (KMS sign, Bedrock
+#                                            invoke, the AWS-required logs/xray/
+#                                            ecr/agentcore-token wildcards, ...).
+#                                            A high statement-complexity METRIC
+#                                            is inherent to a multi-service
+#                                            agent role; it is not a privilege
+#                                            over-grant (each statement is
+#                                            already scoped or whitelisted).
+#                                            Advisory, not blocking.
 _ADVISORY_SCANNER_RULES: frozenset[str] = frozenset(
     {
         "checkov.CKV_AWS_117",
         "checkov.CKV_AWS_115",
+        "cfn-nag.W76",
     }
 )
 
@@ -268,11 +280,49 @@ def rule_pack_hash() -> str:
 # --------------------------------------------------------------------------- #
 
 
+def _cfn_bool(value: Any) -> bool | None:
+    """Normalise a CloudFormation boolean property to a Python bool.
+
+    CFN serialises booleans as real ``bool``, or the strings ``"true"``/
+    ``"false"``, or an intrinsic (``{"Ref": ...}`` / ``{"Fn::If": ...}``) whose
+    runtime value is unknown at synth time. Returns ``True``/``False`` for a
+    determinable value, or ``None`` when it cannot be resolved (an intrinsic).
+
+    Why this exists: relying on Python truthiness made the string ``"false"``
+    read as ``True`` (non-empty string), and an intrinsic always read as
+    ``True`` — fail-OPEN for the log-CMK rotation check (it would accept a key
+    whose rotation is actually off / unknown). Callers should treat ``None`` as
+    "cannot verify → flag" for security-relevant settings.
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        v = value.strip().lower()
+        if v == "true":
+            return True
+        if v == "false":
+            return False
+        return None
+    return None  # intrinsic dict / unexpected type → unverifiable
+
+
 def _check_agent_invariants(
     plan: GeneratedPlan, tmpl: dict[str, Any]
 ) -> list[LintFinding]:
     findings: list[LintFinding] = []
-    resources = tmpl.get("Resources", {}) or {}
+    raw_resources = tmpl.get("Resources", {}) or {}
+    # Fail CLOSED on a malformed template: keep only well-formed dict resource
+    # bodies. A non-dict body (string/list, from a hallucinated/garbled
+    # template) would otherwise crash every rule's `body.get(...)` with an
+    # AttributeError, taking down lint() — and an uncaught exception in a
+    # security gate is a fail-OPEN risk depending on how the caller treats it.
+    # Dropping malformed entries means their (absent) required resources fail
+    # the presence invariants instead, which is the safe direction.
+    resources = {
+        name: body
+        for name, body in raw_resources.items()
+        if isinstance(body, dict)
+    }
 
     findings.extend(_rule_wallet_kms_settings(resources))
     findings.extend(_rule_log_cmk_and_groups(resources))
@@ -317,7 +367,7 @@ def _rule_wallet_kms_settings(resources: dict[str, Any]) -> list[LintFinding]:
                     location=name,
                 )
             )
-        if props.get("EnableKeyRotation"):
+        if _cfn_bool(props.get("EnableKeyRotation")) is True:
             out.append(
                 LintFinding(
                     severity="HIGH",
@@ -385,7 +435,12 @@ def _rule_log_cmk_and_groups(resources: dict[str, Any]) -> list[LintFinding]:
     else:
         for n, b in log_keys:
             props = b.get("Properties", {})
-            if not props.get("EnableKeyRotation"):
+            # Fail CLOSED: rotation must be DEFINITIVELY true. A string "false",
+            # a missing key, or an unverifiable intrinsic ({"Ref": ...}) all
+            # fail — _cfn_bool returns False/None for those and only True for a
+            # real true. (Plain truthiness wrongly accepted "false" and any
+            # intrinsic.)
+            if _cfn_bool(props.get("EnableKeyRotation")) is not True:
                 out.append(
                     LintFinding(
                         severity="HIGH",
@@ -456,7 +511,30 @@ def _rule_bedrock_iam_scope(resources: dict[str, Any]) -> list[LintFinding]:
             actions = stmt.get("Action", [])
             if isinstance(actions, str):
                 actions = [actions]
-            if not (set(actions) & _BEDROCK_INVOKE_ACTIONS):
+            # A statement is in scope if it grants a Bedrock invoke action
+            # EITHER explicitly (bedrock:InvokeModel) OR via a wildcard that
+            # subsumes it (`*`, `bedrock:*`, `bedrock:Invoke*`). Matching only
+            # the literal action set let `bedrock:*` bypass the foundation-model
+            # ARN requirement entirely.
+            def _grants_bedrock_invoke(acts: list[Any]) -> bool:
+                for a in acts:
+                    if not isinstance(a, str):
+                        continue
+                    if a in _BEDROCK_INVOKE_ACTIONS:
+                        return True
+                    if a == "*" or a == "bedrock:*":
+                        return True
+                    if a.startswith("bedrock:") and a.endswith("*"):
+                        # e.g. bedrock:Invoke* / bedrock:Inv* — subsumes invoke
+                        prefix = a[len("bedrock:"):-1]
+                        if any(
+                            inv.split(":", 1)[1].startswith(prefix)
+                            for inv in _BEDROCK_INVOKE_ACTIONS
+                        ):
+                            return True
+                return False
+
+            if not _grants_bedrock_invoke(actions):
                 continue
             resources_node = stmt.get("Resource", [])
             if isinstance(resources_node, (str, dict)):
@@ -545,6 +623,22 @@ def _resource_has_wildcard(rs: str) -> bool:
     return rs == "*" or "*" in rs
 
 
+def _action_has_wildcard(actions: list[Any]) -> bool:
+    """True if any action is a wildcard — bare ``"*"``, a service-wide
+    ``"s3:*"``, or any action string containing ``*`` (``"s3:Get*"``).
+
+    A named-prefix resource ARN (``table/cache-*``) is only a least-privilege
+    scope when paired with *specific* actions. Pairing it with a wildcard
+    action (``"*"``, ``"iam:*"``, ``"s3:Delete*"``) re-opens the grant across
+    every matching operation, so such a statement must NOT qualify for the
+    named-prefix allow-path — it has to be judged on its action set instead.
+    """
+    for a in actions:
+        if isinstance(a, str) and "*" in a:
+            return True
+    return False
+
+
 def _is_named_prefix_wildcard(rs: str) -> bool:
     """True if ``rs`` is a concrete-service ARN scoped to a NAMED resource.
 
@@ -581,21 +675,34 @@ def _is_named_prefix_wildcard(rs: str) -> bool:
     if not resource:
         return False  # arn:...:*  → service-wide wildcard
 
-    # S3 object ARNs have NO type segment: arn:aws:s3:::BUCKET/KEY. The bucket
-    # name precedes the first '/', so a '/' here is the key delimiter, not a
-    # type delimiter. 'bucket/*' (all objects in a named bucket) and
-    # 'bucket/prefix/*' are both properly scoped; only a bare bucket wildcard
-    # ('*', already handled above) is not.
+    # S3 object ARNs have NO type segment: arn:aws:s3:::BUCKET/KEY. The wildcard
+    # must scope an object KEY under a *named bucket* — i.e. there must be a '/'
+    # (the bucket/key delimiter) with a non-empty bucket name before it.
+    #   'bucket/*'        → scoped (all objects in a named bucket)   ✓
+    #   'bucket/prefix/*' → scoped (key prefix under a named bucket) ✓
+    #   'prod*'           → NOT scoped: a bare bucket-NAME prefix that fans out
+    #                       across every bucket starting 'prod'      ✗
     if service == "s3":
-        return len(resource.split("/", 1)[0]) > 0  # bucket name present
+        slash = resource.find("/")
+        if slash == -1:
+            return False  # 'prod*' — bucket-name prefix, cross-bucket wildcard
+        return slash > 0  # non-empty bucket name before the key delimiter
 
-    # Other services use 'type/instance' or 'type:instance'. Everything after
-    # the first type delimiter is the instance name/path; it must be non-empty
-    # (so 'table/cache-*' and 'table/orders/index/*' pass, 'table/*' fails).
+    # Other services use 'type/instance' or 'type:instance'. The wildcard must
+    # come AFTER the type delimiter AND after a non-empty instance segment — it
+    # scopes a sub-resource/path under a NAMED instance, not a name prefix that
+    # fans across instances:
+    #   'table/cache-*'        → 'table' + '/' + 'cache-' → wildcard extends a
+    #                            concrete table name prefix. Secrets-Manager-
+    #                            style (random suffix) and CDK-named resources
+    #                            legitimately need this.                  ✓
+    #   'table/orders/index/*' → sub-resource under named table          ✓
+    #   'table/*'              → type wildcard, no instance name          ✗
+    #   'log-group:/aws/...*'  → ':' delimiter, named log group prefix    ✓
     slash, colon = resource.find("/"), resource.find(":")
     seps = [i for i in (slash, colon) if i != -1]
     if not seps:
-        return len(resource) > 0  # resource is itself the name
+        return False  # no type delimiter → 'something*' is a bare type/name prefix
     name_part = resource[min(seps) + 1:]
     return len(name_part) > 0
 
@@ -631,15 +738,25 @@ def _classify_wildcard_statement(
         for r in resources_node
         if _resource_has_wildcard(_resolve_resource_string(r))
     ]
-    # Allow-path 2: all wildcard resources are named-prefix wildcards.
-    if wildcard_resources and all(
-        _is_named_prefix_wildcard(rs) for rs in wildcard_resources
-    ):
-        return None
 
     actions = stmt.get("Action", [])
     if isinstance(actions, str):
         actions = [actions]
+
+    # Allow-path 2: all wildcard resources are named-prefix wildcards
+    # (secret:api-key-*, table/cache-*) — BUT only when the actions are
+    # specific. A wildcard action (*, iam:*, s3:Delete*) paired with a
+    # name-prefix resource still grants broad operations across every matching
+    # resource, so it must be judged on its action set, not waved through on
+    # resource shape alone. (Without this guard, `Action:"*"` on `table/cache-*`
+    # was silently absorbed — a real least-privilege bypass.)
+    if (
+        wildcard_resources
+        and not _action_has_wildcard(actions)
+        and all(_is_named_prefix_wildcard(rs) for rs in wildcard_resources)
+    ):
+        return None
+
     action_set = frozenset(actions)
     expectation = _AWS_REQUIRED_WILDCARDS.get(action_set)
     if expectation is None:
@@ -921,6 +1038,36 @@ def _run_cfn_nag_if_available(tmpl: dict[str, Any]) -> list[LintFinding]:
         report = json.loads(proc.stdout)
     except json.JSONDecodeError:
         return []
+    # Logical names of wallet KMS keys (asymmetric ECC_SECG_P256K1 signing keys).
+    # The SDK invariant `_rule_wallet_kms_settings` OWNS these keys and mandates
+    # key rotation OFF (you cannot rotate an asymmetric signing key without
+    # changing the public key / on-chain identity). cfn-nag's F19 ("rotation
+    # should not be false") does not know it's a signing key and fires anyway —
+    # the same false-positive shape as cdk-nag IAM5 on AWS-required wildcards.
+    # We reconcile it here against the same single source of truth: F19 on a
+    # wallet KMS key is absorbed; F19 on any other key (e.g. a log CMK that
+    # really should rotate) stays.
+    resources = tmpl.get("Resources", {}) or {}
+    wallet_kms_ids = {
+        name
+        for name, body in resources.items()
+        if body.get("Type") == "AWS::KMS::Key"
+        and "ECC_SECG_P256K1" in json.dumps(body.get("Properties", {}))
+    }
+    # IAM policies whose wildcard statements are ALL AWS-required wildcards
+    # (xray / logs / cloudwatch:PutMetricData / ecr:GetAuthorizationToken /
+    # agentcore-token — the AgentCore L2 construct's unavoidable set). cfn-nag's
+    # W12 ("IAM policy should not allow * resource") fires on exactly the same
+    # wildcards cdk-nag IAM5 does; IAM5 is already reconciled against
+    # _AWS_REQUIRED_WILDCARDS (reconcile_cdk_nag_findings), so W12 must use the
+    # same single source of truth or the two scanners disagree on one wildcard.
+    clean_policy_ids = {
+        name
+        for name, body in resources.items()
+        if body.get("Type") == "AWS::IAM::Policy"
+        and not _rule_wildcard_resource_exceptions({name: body})
+    }
+
     out: list[LintFinding] = []
     items = report if isinstance(report, list) else [report]
     for entry in items:
@@ -929,12 +1076,25 @@ def _run_cfn_nag_if_available(tmpl: dict[str, Any]) -> list[LintFinding]:
             .get("violations", [])
         ) or entry.get("violations", []) or []
         for v in violations:
+            rule = v.get("id")
+            ids = v.get("logical_resource_ids") or []
+            location = ",".join(ids) if ids else None
+            # F19 (KMS rotation) on a wallet signing key is an SDK-mandated
+            # setting, not a finding. Absorb iff EVERY named resource is a
+            # wallet KMS key.
+            if rule == "F19" and ids and all(i in wallet_kms_ids for i in ids):
+                continue
+            # W12 (IAM * resource) on a policy whose every wildcard statement is
+            # an AWS-required wildcard — same reconciliation as cdk-nag IAM5.
+            if rule == "W12" and ids and all(i in clean_policy_ids for i in ids):
+                continue
             severity = "HIGH" if v.get("type") == "FAIL" else "MEDIUM"
             out.append(
                 LintFinding(
                     severity=severity,  # type: ignore[arg-type]
-                    rule_id=f"cfn-nag.{v.get('id')}",
+                    rule_id=f"cfn-nag.{rule}",
                     message=str(v.get("message") or "cfn-nag finding"),
+                    location=location,
                 )
             )
     return out
@@ -945,26 +1105,49 @@ def _run_cfn_nag_if_available(tmpl: dict[str, Any]) -> list[LintFinding]:
 # --------------------------------------------------------------------------- #
 
 
+def _getatt_str(val: Any) -> str:
+    """Render an Fn::GetAtt value, which may be a 2-element list or a
+    dotted string. A bare string is returned as-is (NOT char-joined)."""
+    if isinstance(val, str):
+        return val
+    if isinstance(val, list):
+        return ".".join(str(x) for x in val)
+    return "<?>"
+
+
 def _resolve_resource_string(node: Any) -> str:
-    """Best-effort: collapse Fn::Join-of-ARN into a single string for matching."""
+    """Best-effort: collapse Fn::Join-of-ARN into a single string for matching.
+
+    Tolerant of malformed intrinsics from a hallucinated/garbled template — a
+    bad shape degrades to a safe placeholder rather than raising (an uncaught
+    exception in a security gate is a fail-open risk).
+    """
     if isinstance(node, str):
         return node
     if isinstance(node, dict):
         if "Fn::Join" in node:
-            sep, parts = node["Fn::Join"]
-            resolved: list[str] = []
-            for p in parts:
-                if isinstance(p, str):
-                    resolved.append(p)
-                elif isinstance(p, dict) and "Ref" in p:
-                    resolved.append(f"<{p['Ref']}>")
-                elif isinstance(p, dict) and "Fn::GetAtt" in p:
-                    resolved.append(f"<{'.'.join(p['Fn::GetAtt'])}>")
-                else:
-                    resolved.append("<?>")
-            return sep.join(resolved)
+            join = node["Fn::Join"]
+            # Well-formed is a 2-element [sep, parts]; anything else is
+            # malformed — don't crash, fall through to the json.dumps tail.
+            if isinstance(join, list) and len(join) == 2:
+                sep, parts = join
+                if not isinstance(sep, str):
+                    sep = ""
+                if not isinstance(parts, list):
+                    parts = [parts]
+                resolved: list[str] = []
+                for p in parts:
+                    if isinstance(p, str):
+                        resolved.append(p)
+                    elif isinstance(p, dict) and "Ref" in p:
+                        resolved.append(f"<{p['Ref']}>")
+                    elif isinstance(p, dict) and "Fn::GetAtt" in p:
+                        resolved.append(f"<{_getatt_str(p['Fn::GetAtt'])}>")
+                    else:
+                        resolved.append("<?>")
+                return sep.join(resolved)
         if "Fn::GetAtt" in node:
-            return f"<{'.'.join(node['Fn::GetAtt'])}>"
+            return f"<{_getatt_str(node['Fn::GetAtt'])}>"
         if "Ref" in node:
             return f"<{node['Ref']}>"
     return json.dumps(node)

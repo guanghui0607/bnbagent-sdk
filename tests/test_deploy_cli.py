@@ -78,12 +78,12 @@ class _FakePlanner:
                 ],
                 estimated_concurrency=2,
             ),
-            skeleton_manifest_hash=self.skeleton_hash,
-            skeleton_version="v0.1",
+            rule_pack_hash=self.skeleton_hash,
+            rule_pack_version="v0.1",
             cdk_files=plan_files,
             lint_result=LintResult(passed=True),
-            extractor_model_id="anthropic.claude-haiku-4-5",
-            extractor_prompt_version="v3",
+            model_id="anthropic.claude-haiku-4-5",
+            prompt_version="v3",
             moderation_record_id="mr-1",
         )
         digest = canonical_hash(plan, body_files, self.key_id)
@@ -146,7 +146,7 @@ def _write_manifest(
         json.dumps(
             {
                 "trusted_keys": {key_id: pub_hex},
-                "allowed_skeleton_hashes": [skeleton_hash],
+                "allowed_rule_pack_hashes": [skeleton_hash],
             }
         )
     )
@@ -214,7 +214,7 @@ class TestPlan:
         assert meta.is_file()
         # The metadata round-trips into an AgentInfraPlan.
         body = json.loads(meta.read_text())
-        assert body["skeleton_manifest_hash"] == fake_server["skeleton_hash"]
+        assert body["rule_pack_hash"] == fake_server["skeleton_hash"]
 
         out = capsys.readouterr().out
         assert "[plan] bundle verified" in out
@@ -277,7 +277,7 @@ class TestManifest:
             json.dumps(
                 {
                     "trusted_keys": {"k1": "not-hex!!"},
-                    "allowed_skeleton_hashes": ["a" * 64],
+                    "allowed_rule_pack_hashes": ["a" * 64],
                 }
             )
         )
@@ -304,7 +304,7 @@ class TestManifest:
             json.dumps(
                 {
                     "trusted_keys": {"k1": "ab" * 8},
-                    "allowed_skeleton_hashes": ["a" * 64],
+                    "allowed_rule_pack_hashes": ["a" * 64],
                 }
             )
         )
@@ -330,7 +330,7 @@ class TestManifest:
             json.dumps(
                 {
                     "trusted_keys": {"k1": "ab" * 32},
-                    "allowed_skeleton_hashes": ["short"],
+                    "allowed_rule_pack_hashes": ["short"],
                 }
             )
         )
@@ -354,7 +354,7 @@ class TestManifest:
         manifest = tmp_path / "manifest.json"
         manifest.write_text(
             json.dumps(
-                {"trusted_keys": {}, "allowed_skeleton_hashes": ["a" * 64]}
+                {"trusted_keys": {}, "allowed_rule_pack_hashes": ["a" * 64]}
             )
         )
         with pytest.raises(SystemExit, match="trusted_keys is empty"):
@@ -385,7 +385,7 @@ class TestArtefactRef:
             json.dumps(
                 {
                     "trusted_keys": {"k1": "ab" * 32},
-                    "allowed_skeleton_hashes": ["a" * 64],
+                    "allowed_rule_pack_hashes": ["a" * 64],
                 }
             )
         )
@@ -411,7 +411,7 @@ class TestArtefactRef:
             json.dumps(
                 {
                     "trusted_keys": {"k1": "ab" * 32},
-                    "allowed_skeleton_hashes": ["a" * 64],
+                    "allowed_rule_pack_hashes": ["a" * 64],
                 }
             )
         )

@@ -40,7 +40,7 @@ class AgentArtefact(_Strict):
 
     Constructed via the ``from_*`` classmethods. The ``content_sha256`` field
     is byte-stable across machines so the planner can cache responses keyed by
-    artefact hash + skeleton version.
+    artefact hash + rule pack version.
     """
 
     kind: ArtefactKind

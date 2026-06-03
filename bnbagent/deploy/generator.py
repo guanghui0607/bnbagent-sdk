@@ -825,6 +825,17 @@ _RESOURCE_NAME_KWARGS: dict[str, str] = {
     "collectionId": "opensearch_serverless",
 }
 
+# Some kwargs above are generic enough to appear on UNRELATED APIs — `ids=` is
+# used by ec2.describe_instances, batch APIs, etc. Mapping those blindly to
+# opensearch produced false edges that injected a WRONG IAM scope (e.g.
+# treating `ec2.describe_instances(ids=[...])` as an OpenSearch collection).
+# These kwargs only count when the method name corroborates the service, so we
+# require a method-name fragment match before harvesting them.
+_AMBIGUOUS_KWARG_METHOD_HINTS: dict[str, tuple[str, ...]] = {
+    "ids": ("collection",),       # batch_get_collection / list_collections
+    "collectionId": ("collection",),
+}
+
 # boto3 method-name fragments → access verb. Anything not matched defaults to
 # "access" (we still scope, we just don't claim a direction).
 _WRITE_METHOD_HINTS = (
@@ -891,6 +902,13 @@ def _detect_resource_graph(sources: dict[str, bytes]) -> list[dict]:
             mlow = method.lower()
             for kw in node.keywords:
                 if kw.arg not in _RESOURCE_NAME_KWARGS:
+                    continue
+                # Generic kwargs (ids/collectionId) only count when the method
+                # name corroborates the service — otherwise an unrelated API
+                # (ec2.describe_instances(ids=...)) is mis-harvested and the LLM
+                # gets a wrong IAM scope.
+                hints = _AMBIGUOUS_KWARG_METHOD_HINTS.get(kw.arg)
+                if hints is not None and not any(h in mlow for h in hints):
                     continue
                 svc = _RESOURCE_NAME_KWARGS[kw.arg]
                 # resolve the value: literal, Name → module constant, or a
@@ -995,17 +1013,40 @@ def _format_findings_appendix(prior_findings: list[dict] | None) -> str:
 
 
 def _strip_to_json(text: str) -> str:
-    """Pull a single JSON object out of a model response."""
-    fenced = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.DOTALL)
-    if fenced:
-        return fenced.group(1)
-    first = text.find("{")
-    last = text.rfind("}")
-    if first == -1 or last == -1 or last <= first:
-        raise GeneratorError(
-            f"generator response had no JSON object: {text[:500]}"
-        )
-    return text[first : last + 1]
+    """Pull the generated-plan JSON object out of a model response.
+
+    Robust to the model emitting an illustrative/example JSON fence BEFORE the
+    real answer: we prefer the candidate that actually parses, widest first.
+    The real plan is the largest object (it carries cdk_files with full
+    source), so candidates are tried in this order:
+      1. the widest span (first ``{`` … last ``}``) — the real plan in the
+         common case where the response is just the object,
+      2. each fenced ```json block (last one first — the answer usually follows
+         any preamble examples),
+      3. the widest span again as a last resort (returned even if it didn't
+         json-parse, so the caller's schema validation produces the error).
+    Earlier code returned the FIRST fenced block unconditionally, which picked
+    an example object over the real plan.
+    """
+    candidates: list[str] = []
+    first, last = text.find("{"), text.rfind("}")
+    widest = text[first : last + 1] if (first != -1 and last > first) else None
+    if widest is not None:
+        candidates.append(widest)
+    # Fenced blocks, last first (the real answer tends to come after examples).
+    fenced = re.findall(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.DOTALL)
+    candidates.extend(reversed(fenced))
+
+    for cand in candidates:
+        try:
+            json.loads(cand)
+            return cand
+        except (json.JSONDecodeError, ValueError):
+            continue
+
+    if widest is not None:
+        return widest  # let schema validation surface the precise error
+    raise GeneratorError(f"generator response had no JSON object: {text[:500]}")
 
 
 def _format_sources_for_prompt(sources: dict[str, bytes]) -> str:

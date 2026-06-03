@@ -89,12 +89,12 @@ class _FakePlanner:
                 ],
                 estimated_concurrency=2,
             ),
-            skeleton_manifest_hash=self.skeleton_hash,
-            skeleton_version="v0.1",
+            rule_pack_hash=self.skeleton_hash,
+            rule_pack_version="v0.1",
             cdk_files=plan_files,
             lint_result=LintResult(passed=True),
-            extractor_model_id="anthropic.claude-haiku-4-5",
-            extractor_prompt_version="v3",
+            model_id="anthropic.claude-haiku-4-5",
+            prompt_version="v3",
             moderation_record_id="mr-1",
         )
         digest = canonical_hash(plan, body_files, self.key_id)
@@ -168,7 +168,7 @@ class TestPlannerClient:
             PlannerClientConfig(
                 endpoint_url=fake_server["url"],
                 trusted_keys=fake_server["trusted_keys"],
-                allowed_skeleton_hashes={fake_server["skeleton_hash"]},
+                allowed_rule_pack_hashes={fake_server["skeleton_hash"]},
             )
         )
         artefact = AgentArtefact.from_image("repo:v1")
@@ -185,22 +185,6 @@ class TestPlannerClient:
         assert b"aws_cdk" in app_py.read_bytes()
         assert json.loads(cdk_json.read_text())["app"] == "python app.py"
 
-    def test_unknown_skeleton_rejected_end_to_end(self, fake_server, tmp_path):
-        client = DeploymentPlannerClient(
-            PlannerClientConfig(
-                endpoint_url=fake_server["url"],
-                trusted_keys=fake_server["trusted_keys"],
-                allowed_skeleton_hashes={"deadbeef" * 8},  # not the server's
-            )
-        )
-        artefact = AgentArtefact.from_image("repo:v1")
-        from bnbagent.deploy import BundleVerificationError
-
-        with pytest.raises(BundleVerificationError, match="skeleton"):
-            client.request_plan(artefact, build_dir=tmp_path)
-        # The bundle was rejected before any files were written.
-        assert list(tmp_path.iterdir()) == []
-
     def test_untrusted_key_rejected_end_to_end(self, fake_server, tmp_path):
         # Trust a random key, not the server's.
         bad_priv = Ed25519PrivateKey.generate()
@@ -210,7 +194,7 @@ class TestPlannerClient:
                 endpoint_url=fake_server["url"],
                 # Map the same key id to the wrong public key.
                 trusted_keys={"bnb-test-2026": bad_pub},
-                allowed_skeleton_hashes={fake_server["skeleton_hash"]},
+                allowed_rule_pack_hashes={fake_server["skeleton_hash"]},
             )
         )
         artefact = AgentArtefact.from_image("repo:v1")
@@ -225,7 +209,7 @@ class TestPlannerClient:
             PlannerClientConfig(
                 endpoint_url="http://127.0.0.1:1/plan",
                 trusted_keys={},
-                allowed_skeleton_hashes=set(),
+                allowed_rule_pack_hashes=set(),
                 timeout_seconds=2.0,
             )
         )

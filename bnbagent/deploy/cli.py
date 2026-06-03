@@ -203,26 +203,15 @@ def _materialize_cfn_layout(build_dir: Path) -> str:
     if not (build_dir / "cdk.json").is_file():
         raise CdkError(f"build_dir has no cdk.json: {build_dir}")
 
-    internal = build_dir / ".cdk-internal"
-    internal.mkdir(exist_ok=True)
-    moved: list[str] = []
-    for name in ("app.py", "cdk.json", "requirements.txt"):
-        src = build_dir / name
-        if src.is_file():
-            shutil.move(str(src), str(internal / name))
-            moved.append(name)
-
-    src_dir = build_dir / "src"
-    if src_dir.is_dir():
-        target = internal / "src"
-        if target.exists():
-            shutil.rmtree(target)
-        shutil.move(str(src_dir), str(target))
-
+    # Synth FIRST, in place, then move on success. Moving the CDK project files
+    # into .cdk-internal/ before synth meant a synth failure left them stranded
+    # there while the caller printed "falls back to raw CDK layout" — the
+    # fallback was a no-op and the flat layout was never restored. Synthing in
+    # the build dir keeps the raw layout intact when synth fails.
     try:
         subprocess.run(
             ["cdk", "synth", "--quiet"],
-            cwd=str(internal),
+            cwd=str(build_dir),
             check=True,
             capture_output=True,
             text=True,
@@ -234,6 +223,28 @@ def _materialize_cfn_layout(build_dir: Path) -> str:
             f"cdk synth failed:\n--- stdout ---\n{e.stdout}\n"
             f"--- stderr ---\n{e.stderr}"
         ) from e
+
+    # Synth succeeded — now it's safe to reorganise into the CFN-first layout.
+    internal = build_dir / ".cdk-internal"
+    internal.mkdir(exist_ok=True)
+    for name in ("app.py", "cdk.json", "requirements.txt"):
+        src = build_dir / name
+        if src.is_file():
+            shutil.move(str(src), str(internal / name))
+
+    src_dir = build_dir / "src"
+    if src_dir.is_dir():
+        target = internal / "src"
+        if target.exists():
+            shutil.rmtree(target)
+        shutil.move(str(src_dir), str(target))
+
+    cdk_out_src = build_dir / "cdk.out"
+    if cdk_out_src.is_dir():
+        cdk_out_dst = internal / "cdk.out"
+        if cdk_out_dst.exists():
+            shutil.rmtree(cdk_out_dst)
+        shutil.move(str(cdk_out_src), str(cdk_out_dst))
 
     cdk_out = internal / "cdk.out"
     template_files = sorted(cdk_out.glob("*.template.json"))
@@ -441,12 +452,12 @@ def _parse_trusted_keys(raw: Any) -> Mapping[str, bytes]:
 
 def _parse_allowed_hashes(raw: Any) -> set[str]:
     if not isinstance(raw, list):
-        raise SystemExit("manifest.allowed_skeleton_hashes must be a list")
+        raise SystemExit("manifest.allowed_rule_pack_hashes must be a list")
     out: set[str] = set()
     for h in raw:
         if not isinstance(h, str) or len(h) != 64:
             raise SystemExit(
-                f"allowed skeleton hash {h!r} must be a 64-char hex string"
+                f"allowed rule pack hash {h!r} must be a 64-char hex string"
             )
         out.add(h)
     return out
