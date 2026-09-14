@@ -1,6 +1,6 @@
 [project]
 name = "bnbagent"
-version = "0.2.1"
+version = "0.2.3"
 description = "Modular Python SDK for on-chain AI agents on BNB Chain"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -37,6 +37,9 @@ dependencies = [
     "eth-account>=0.10.0",
     "python-dotenv>=1.0.0",
     "requests>=2.31.0",
+    "pydantic>=2.5",
+    "cryptography>=41",
+    "httpx>=0.25.0",
 ]
 
 [project.urls]
@@ -60,11 +63,17 @@ dev = [
     "httpx>=0.25.0",
     "fastapi>=0.104.0",
     "ruff>=0.4.0",
+    "aws-cdk-lib>=2.150",
+    "constructs>=10",
 ]
+
+[project.scripts]
+bnbagent = "bnbagent.deploy.cli:main"
 
 [project.entry-points."bnbagent.modules"]
 erc8004 = "bnbagent.erc8004:create_module"
 apex = "bnbagent.apex:create_module"
+deploy = "bnbagent.deploy:create_module"
 
 [build-system]
 requires = ["hatchling"]

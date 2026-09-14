@@ -1,0 +1,42 @@
+{
+  "version": "0.2",
+  "language": "en",
+  "words": [
+    "agentcore",
+    "anthropic",
+    "artefact",
+    "artefacts",
+    "Bedrock",
+    "bedrockagentcore",
+    "bnbagent",
+    "BNBAGENT",
+    "BNBAgent",
+    "boto",
+    "boto3",
+    "BTCB",
+    "dotenv",
+    "ECR",
+    "ETK",
+    "Fargate",
+    "myagent",
+    "NRMAM",
+    "OTLP",
+    "paas",
+    "Pinata",
+    "privkey",
+    "pydantic",
+    "scrypt",
+    "secp",
+    "SECG",
+    "sess",
+    "Strands",
+    "Toolkit"
+  ],
+  "flagWords": [],
+  "ignorePaths": [
+    "**/node_modules/**",
+    "**/.git/**",
+    "**/cdk.out/**",
+    "**/.venv/**"
+  ]
+}
